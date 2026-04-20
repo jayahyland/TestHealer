@@ -12,63 +12,75 @@ import utils
 
 logger = logging.getLogger("testhealer")
 
-# Prompt used to extract selector changes after a successful heal
-_SELECTOR_EXTRACT_SYSTEM = """\
-You compare two Playwright test scripts — an original that failed and a fixed
-version that passed — and extract ONLY the selector changes.
-
-Return a JSON array of objects. Each object has:
-  "old": the selector string from the original script
-  "new": the selector string from the fixed script
-
-Only include selectors that actually changed. If no selectors changed, return [].
-Return ONLY valid JSON, nothing else."""
-
-_SELECTOR_EXTRACT_PROMPT = """\
-ORIGINAL (failed):
-{original}
-
-FIXED (passed):
-{fixed}
-
-Return the selector changes as a JSON array."""
 
 
-def _extract_python_code(raw):
-    """Strip markdown fences if present."""
-    match = re.search(r"```python\s*\n(.*?)```", raw, re.DOTALL)
+def _extract_failing_selector(stderr):
+    """Parse the failing selector from Playwright's error message."""
+    # Playwright errors look like: waiting for locator("...") to be visible
+    match = re.search(r'waiting for locator\("(.+?)"\)', stderr)
     if match:
-        return match.group(1).strip()
-    match = re.search(r"```\s*\n(.*?)```", raw, re.DOTALL)
+        return match.group(1)
+    # Also try: waiting for selector "..."
+    match = re.search(r'waiting for selector "(.+?)"', stderr)
     if match:
-        return match.group(1).strip()
-    return raw.strip()
+        return match.group(1)
+    return ""
 
 
 def _get_fix_from_claude(script, failure):
-    """Send screenshot + error + script to Claude and get a fixed script."""
+    """Send screenshot + failing selector to Claude, get corrected selector,
+    then do str.replace() on the original script."""
     if not failure.screenshot_path or not os.path.exists(failure.screenshot_path):
         logger.warning("No screenshot available for healing")
         return script
 
+    failing_selector = _extract_failing_selector(failure.stderr)
+    if not failing_selector:
+        logger.warning("Could not extract failing selector from error")
+        return script
+
     image_b64 = utils.read_image_as_base64(failure.screenshot_path)
 
+    # Read DOM info if available (dumped by the test script on failure)
+    dom_info = ""
+    dom_info_path = os.path.join(utils.SCREENSHOTS_DIR, "dom_info.txt")
+    if os.path.exists(dom_info_path):
+        with open(dom_info_path, "r", encoding="utf-8") as f:
+            dom_info = f.read()
+        logger.info("[HEAL] DOM info loaded (%d chars)", len(dom_info))
+
     user_message = prompts.SELF_HEAL_PROMPT.format(
-        error=failure.stderr,
-        script=failure.script_content,
+        error=failure.stderr[:500],
+        failing_selector=failing_selector,
+        dom_info=dom_info,
     )
 
-    logger.info("Sending screenshot + error to Claude for healing...")
-    logger.debug("Error: %s", failure.stderr[:500])
+    logger.info("Sending screenshot to Claude for selector fix...")
+    logger.info("[HEAL] Failing selector: %s", failing_selector)
 
     raw = ai_client.ask_with_image(
         system=prompts.SELF_HEAL_SYSTEM,
         text=user_message,
         image_b64=image_b64,
-        max_tokens=8192,
+        max_tokens=256,
     )
 
-    return _extract_python_code(raw)
+    # Claude returns just the corrected selector string
+    corrected_selector = raw.strip().strip('"').strip("'").strip('`')
+
+    # The script uses double-quoted strings: page.wait_for_selector("...")
+    # So the selector MUST use single quotes internally to avoid syntax errors.
+    corrected_selector = corrected_selector.replace('"', "'")
+
+    logger.info("[HEAL] Corrected selector: %s", corrected_selector)
+
+    if not corrected_selector or corrected_selector == failing_selector:
+        logger.info("[HEAL] No usable correction returned")
+        return script
+
+    # Surgical replacement: swap ONLY the failing selector in the original script
+    fixed_script = script.replace(failing_selector, corrected_selector)
+    return fixed_script
 
 
 def _archive_screenshot(failure, attempt):
@@ -196,17 +208,33 @@ def heal_and_retry(original_script, failure):
 
     current_script = original_script
     current_failure = failure
+    # Track all selector replacements made across attempts
+    all_selector_changes = []
 
     for attempt in range(1, config.MAX_HEAL_RETRIES + 1):
         logger.info(
             "[HEAL] Attempt %d/%d", attempt, config.MAX_HEAL_RETRIES
         )
 
+        # Extract what failed before calling Claude
+        failing_selector = _extract_failing_selector(current_failure.stderr)
+
         fixed_script = _get_fix_from_claude(current_script, current_failure)
 
         if fixed_script == current_script:
             logger.info("[HEAL] Claude returned identical script, stopping.")
-            break
+            current_failure.heal_attempts = attempt - 1
+            return current_failure
+
+        # Track the selector change we just made
+        corrected_selector = _extract_failing_selector_replacement(
+            current_script, fixed_script, failing_selector
+        )
+        if failing_selector and corrected_selector:
+            all_selector_changes.append({
+                "old": failing_selector,
+                "new": corrected_selector,
+            })
 
         # Save the fixed script
         utils.save_script(fixed_script, prefix=f"test_heal_attempt_{attempt}")
@@ -224,8 +252,9 @@ def heal_and_retry(original_script, failure):
             result.healed = True
             result.heal_attempts = attempt
 
-            # Learn: extract corrected selectors and update selectors.py
-            _learn_from_heal(original_script, fixed_script)
+            # Persist all selector changes to selectors.py
+            if all_selector_changes:
+                _update_selectors_file(all_selector_changes)
 
             return result
 
@@ -247,3 +276,32 @@ def heal_and_retry(original_script, failure):
     )
     current_failure.heal_attempts = config.MAX_HEAL_RETRIES
     return current_failure
+
+
+def _extract_failing_selector_replacement(old_script, new_script, failing_selector):
+    """Figure out what the failing selector was replaced with."""
+    if not failing_selector:
+        return ""
+    # The new script has the failing_selector replaced with something else.
+    # Find what's different by checking what's in new_script where failing_selector was.
+    # Since we did str.replace(), the corrected selector is whatever is NOT in old_script.
+    # Simplest approach: we know the old selector, find what replaced it.
+    import difflib
+    old_lines = old_script.splitlines()
+    new_lines = new_script.splitlines()
+    for old_line, new_line in zip(old_lines, new_lines):
+        if old_line != new_line and failing_selector in old_line:
+            # Extract the replacement from the new line
+            # The new line has the corrected selector in place of the old one
+            corrected = new_line.replace(old_line.replace(failing_selector, ""), "")
+            # Simpler: just find what's between the same surrounding text
+            prefix = old_line.split(failing_selector)[0]
+            suffix = old_line.split(failing_selector)[-1]
+            candidate = new_line
+            if prefix and candidate.startswith(prefix):
+                candidate = candidate[len(prefix):]
+            if suffix and candidate.endswith(suffix):
+                candidate = candidate[:-len(suffix)]
+            if candidate and candidate != failing_selector:
+                return candidate
+    return ""

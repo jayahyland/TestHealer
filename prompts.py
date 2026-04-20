@@ -61,7 +61,14 @@ Rules:
    page.wait_for_url("**/configuration.platform.anothermonday.com/**", timeout=30000)
    page.wait_for_load_state("networkidle")
 6. Use assert statements for verification checks.
-7. Return ONLY executable Python code. No markdown fences, no explanation."""
+7. This is a single-page application (SPA). The URL does NOT change when
+   navigating between sections. NEVER use page.wait_for_url() to verify
+   in-app navigation. Instead, after clicking a menu item:
+   - Use page.wait_for_timeout(2000) to allow the page to load
+   - Verify by checking for content UNIQUE to the destination page (e.g. a
+     table header, a page heading, title of the page, or an element that only appears on that
+     specific page — not the nav menu text which is always visible)
+8. Return ONLY executable Python code. No markdown fences, no explanation."""
 
 UI_TEST_LOGIC_PROMPT = """\
 Generate the test verification logic (NOT the full script) for:
@@ -77,47 +84,38 @@ Return only the Python test steps. No imports, no login, no try/except wrapper."
 # ---------------------------------------------------------------------------
 
 SELF_HEAL_SYSTEM = """\
-You are a Playwright test debugging expert. You receive:
-1. A screenshot of the web page at the moment a test failed
-2. The error message from the failure
-3. The original test script that failed
+You are a Playwright selector expert. You receive:
+1. A screenshot of a web page
+2. A CSS/XPath selector that failed to match any element
+3. The actual DOM elements on the page (tag, name, type, id attributes)
 
-Your job: analyze the screenshot to understand the actual page state, identify
-why the selector or interaction failed, and produce a FIXED version of the
-complete test script.
+Your job: use the DOM info to return the CORRECTED selector.
 
-Common fixes:
-- Element has a different selector than expected (class/id/text changed)
-- Element is inside an iframe that wasn't switched to
-- Element requires scrolling into view first
-- Page hasn't finished loading (need an additional wait)
-- Modal or overlay is blocking the element
-- Element is in a shadow DOM
-- Login page changed its layout or field names
+IMPORTANT: The DOM info shows the REAL HTML attributes. Visual text on screen
+(like placeholder text) may be rendered by CSS/JavaScript and NOT present as
+HTML attributes. Always base your selector on the DOM info, not the screenshot.
 
 Rules:
-1. Return ONLY the complete fixed Python script. No markdown fences,
-   no explanation.
-2. PRESERVE the try/except with page.screenshot() in the except block
-   so healing can continue if this fix also fails.
-3. Be conservative: only change what is necessary to fix the specific error.
-4. Use what you SEE in the screenshot to determine the correct selectors.
-5. Keep all wait_for_selector() calls with timeout=10000.
-6. Keep reading credentials from environment variables."""
+1. Return ONLY the corrected selector string. Nothing else.
+2. No quotes, no code, no explanation, no markdown — just the raw selector.
+3. Prefer selectors using: name, id, or type attributes (these are reliable).
+4. For input fields, use: input[name='value'] or #element-id
+5. For buttons, use: #element-id or button:has-text('visible text')
+6. Use single quotes inside the selector, never double quotes."""
 
 SELF_HEAL_PROMPT = """\
-The following Playwright test failed. Here is the screenshot of the page
-at the time of failure.
+This Playwright selector failed to find an element on the page shown
+in the screenshot:
 
-ERROR:
-{error}
+FAILED SELECTOR: {failing_selector}
 
-FAILED SCRIPT:
-{script}
+ERROR: {error}
 
-Analyze the screenshot, identify why the test failed, and return a fixed
-version of the complete script. Only change what is necessary. Return pure
-Python code only."""
+ACTUAL DOM ELEMENTS ON THE PAGE:
+{dom_info}
+
+Use the DOM info above (not visual text) to determine the correct selector.
+Return ONLY the corrected selector string. Nothing else."""
 
 # ---------------------------------------------------------------------------
 # Security test generation prompts (Phase 2)

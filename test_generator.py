@@ -30,9 +30,10 @@ def run_test():
         try:
             # Step 1: Navigate to login page and log in
             page.goto(os.environ["APP_LOGIN_URL"])
-            page.wait_for_selector("__USERNAME_SEL__", timeout=10000)
+            page.wait_for_selector("__USERNAME_SEL__", timeout=30000)
             page.fill("__USERNAME_SEL__", os.environ["APP_USERNAME"])
             page.fill("__PASSWORD_SEL__", os.environ["APP_PASSWORD"])
+            page.wait_for_selector("__BUTTON_SEL__", timeout=10000)
             page.click("__BUTTON_SEL__")
             page.wait_for_load_state("networkidle")
 
@@ -42,6 +43,17 @@ __TEST_LOGIC__
             print("TEST PASSED")
         except Exception as e:
             page.screenshot(path="output/screenshots/failure.png", full_page=True)
+            # Dump DOM info so the healer knows actual element attributes
+            try:
+                lines = []
+                for inp in page.query_selector_all("input"):
+                    lines.append(f"input name={inp.get_attribute('name')} type={inp.get_attribute('type')} id={inp.get_attribute('id')} placeholder={inp.get_attribute('placeholder')}")
+                for btn in page.query_selector_all("button"):
+                    lines.append(f"button text={btn.inner_text()} id={btn.get_attribute('id')} type={btn.get_attribute('type')}")
+                with open("output/screenshots/dom_info.txt", "w") as f:
+                    f.write("\\n".join(lines))
+            except Exception:
+                pass
             print(f"TEST FAILED: {e}", file=sys.stderr)
             raise
         finally:

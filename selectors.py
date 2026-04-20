@@ -9,9 +9,9 @@ into LLM prompts at runtime.
 """
 
 # ---- Login page (identity.platform.anothermonday.com/app/#/auth/login) ----
-LOGIN_USERNAME = "input[placeholder*='Username']"
-LOGIN_PASSWORD = "input[placeholder*='Password']"
-LOGIN_BUTTON   = "//button[text()='Login Now']"     # WRONG SELECTOR — for demo
+LOGIN_USERNAME = "input[name='identifier']"
+LOGIN_PASSWORD = "input[name='password']"  # WRONG SELECTOR — for demo
+LOGIN_BUTTON   = "#signInButton"         # WRONG SELECTOR — for demo
 
 # ---- Identity home page (identity.platform.anothermonday.com/app/#/app/home) ----
 HOME_PAGE_TITLE = "text=Hyland RPA Identity"
